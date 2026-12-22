@@ -16,6 +16,7 @@ library - no pip installs and no compiled packages.
 Keys:  Up/Down (or j/k) move  -  Space toggle  -  A select all/none
        Enter confirm  -  Esc/B back  -  Q quit  -  number keys jump
        N (or Space/Enter on "[+] Add New Member") add a member
+       D (or Delete) delete the highlighted member - asks Y to confirm
 
 Members can be added from inside the program: DP ID first (16 digits; NSDL
 IN + 14 digits), then a name (blank = "Member 1", "Member 2", ...). They are
@@ -277,8 +278,8 @@ def _read_key_windows() -> str:
     ch = msvcrt.getwch()
     if ch in ("\x00", "\xe0"):
         code = msvcrt.getwch()
-        return {"H": "up", "P": "down", "K": "left", "M": "right",
-                "G": "home", "O": "end", "I": "pgup", "Q": "pgdn"}.get(code, "")
+        return {"H": "up", "P": "down", "K": "left", "M": "right", "G": "home",
+                "O": "end", "I": "pgup", "Q": "pgdn", "S": "del"}.get(code, "")
     return _map_char(ch)
 
 
@@ -306,7 +307,8 @@ def _read_key_posix() -> str:
                     break
             return {b"A": "up", b"B": "down", b"C": "right", b"D": "left",
                     b"H": "home", b"F": "end", b"1~": "home", b"4~": "end",
-                    b"7~": "home", b"8~": "end", b"5~": "pgup", b"6~": "pgdn"}.get(seq, "")
+                    b"7~": "home", b"8~": "end", b"5~": "pgup", b"6~": "pgdn",
+                    b"3~": "del"}.get(seq, "")
         if b and b[0] >= 0xC0:  # multi-byte UTF-8 character
             while select.select([fd], [], [], 0.01)[0]:
                 b += os.read(fd, 1)
@@ -496,15 +498,16 @@ def select_one(title: str, choices: list[Choice], *, done_title: str = "",
 
 def select_many(title: str, items: list[Choice], *, done_title: str = "",
                 preselected: list[bool] | None = None, add_label: str = "",
-                cursor: int = 0) -> tuple[str, list | None]:
+                allow_delete: bool = False, cursor: int = 0) -> tuple[str, object]:
     """Checkbox list, optionally ending in an "add" row.
 
-    Returns ("select", [picked indices]), ("back", None), ("quit", None) or, when the
-    add row is activated, ("add", [current tick state of every item]).
+    Returns ("select", [picked indices]), ("back", None), ("quit", None),
+    ("add", [tick state of every item]) when the add row is activated, or
+    ("delete", (index, [tick state of every item])) once a delete is confirmed.
     """
     chosen = list(preselected) if preselected is not None else [True] * len(items)
     if not T.interactive:
-        return _select_many_plain(title, items, chosen, add_label)
+        return _select_many_plain(title, items, chosen, add_label, allow_delete)
 
     n_items = len(items)
     total = n_items + (1 if add_label else 0)
@@ -512,9 +515,12 @@ def select_many(title: str, items: list[Choice], *, done_title: str = "",
         return "back", None
     add_row = n_items if add_label else -1
     idx, top, numbuf, flash = max(0, min(cursor, total - 1)), 0, "", ""
+    pending: int | None = None  # row waiting for delete confirmation
     pairs = [(SYM["updown"], "move"), ("Space", "toggle"), ("A", "all/none")]
     if add_label:
         pairs.append(("N", "add member"))
+    if allow_delete and n_items:
+        pairs.append(("D", "delete"))
     pairs += [(SYM["enter"], "start check"), ("Esc", "back"), ("Q", "quit")]
     block = LiveBlock()
     hide_cursor()
@@ -523,7 +529,8 @@ def select_many(title: str, items: list[Choice], *, done_title: str = "",
             cols, rows = term_size()
             width = min(cols - 1, 78)
             footer_lines = _footer_lines(pairs, width)
-            visible = min(total, max(1, rows - 3 - len(footer_lines) - (1 if flash else 0)))
+            notice = 1 if (flash or pending is not None) else 0
+            visible = min(total, max(1, rows - 3 - len(footer_lines) - notice))
             if idx < top:
                 top = idx
             elif idx >= top + visible:
@@ -556,7 +563,9 @@ def select_many(title: str, items: list[Choice], *, done_title: str = "",
                 num = str(i + 1).rjust(numw)
                 box = st(f"[{SYM['on']}]", "ok", "bold") if chosen[i] else st("[ ]", "muted")
                 label = clip(c.label, labw).ljust(labw)
-                if here:
+                if i == pending:
+                    line = f"  {st(SYM['no'], 'err', 'bold')} {st(num, 'err')} {box} {st(label, 'err', 'bold')}"
+                elif here:
                     line = f"  {mark} {st(num, 'accent')} {box} {st(label, 'accent', 'bold')}"
                 else:
                     line = f"  {mark} {st(num, 'muted')} {box} {st(label, 'white' if chosen[i] else 'muted')}"
@@ -565,14 +574,29 @@ def select_many(title: str, items: list[Choice], *, done_title: str = "",
                 lines.append(line)
             if total > visible:
                 lines.append(st(f"    {SYM['updown']} {top + 1}-{top + visible} of {total}", "muted"))
-            if flash:
+            if pending is not None:
+                hint = "  Y = delete, any other key = cancel"
+                ask = f"Delete {items[pending].label} ({items[pending].tag})?"
+                if len(ask) + len(hint) > width - 2:
+                    hint = "  Y/N"
+                lines.append("  " + st(clip(ask, width - 2 - len(hint)), "err", "bold") + st(hint, "muted"))
+            elif flash:
                 lines.append("  " + st(clip(f"{SYM['warn']} {flash}", width - 2), "err", "bold"))
             lines += footer_lines
             block.draw(lines)
             flash = ""
 
             key = read_key()
+            if pending is not None:  # answering "Delete ...?"
+                target, pending = pending, None
+                if key == "y":
+                    block.clear()
+                    return "delete", (target, chosen)
+                continue
             on_add = idx == add_row
+            if key in ("d", "del") and allow_delete and n_items and not on_add:
+                pending = idx
+                continue
             if key in ("up", "k"):
                 idx = (idx - 1) % total
             elif key in ("down", "j"):
@@ -645,7 +669,7 @@ def _select_one_plain(title: str, choices: list[Choice], actions: dict) -> tuple
 
 
 def _select_many_plain(title: str, items: list[Choice], chosen: list[bool],
-                       add_label: str = "") -> tuple[str, list | None]:
+                       add_label: str = "", allow_delete: bool = False) -> tuple[str, object]:
     status = f"{sum(chosen)}/{len(items)} selected" if items else "no members yet"
     print(f" ? {st(title, 'bold')}  ({status})")
     for i, c in enumerate(items, 1):
@@ -655,12 +679,24 @@ def _select_many_plain(title: str, items: list[Choice], chosen: list[bool],
     if add_label:
         print(f"   {st(' n', 'ok', 'bold')}. {st('[+] ' + add_label, 'ok', 'bold')}")
     hints = ["Enter = as ticked", "a = ALL", "1,3 = only these", "-2,4 = all except these"] if items else []
-    hints += (["n = add new member"] if add_label else []) + ["b = back", "q = quit"]
+    hints += (["n = add new member"] if add_label else [])
+    hints += (["d2 = delete member 2"] if allow_delete and items else []) + ["b = back", "q = quit"]
     print(st("   " + "  |  ".join(hints), "muted"))
     while True:
         ans = _ask("   Selection: ").strip().lower()
         if add_label and ans in ("n", "+", "new", "add"):
             return "add", chosen
+        wanted = re.fullmatch(r"d(?:el(?:ete)?)?\s*(\d+)", ans) if allow_delete else None
+        if wanted:
+            target = int(wanted.group(1)) - 1
+            if not 0 <= target < len(items):
+                print(st(f"   No member number {target + 1}.", "err"))
+                continue
+            sure = _ask(f"   Delete {items[target].label} ({items[target].tag})? [y/N]: ").strip().lower()
+            if sure in ("y", "yes"):
+                return "delete", (target, chosen)
+            print(st("   Not deleted.", "muted"))
+            continue
         if ans == "" and any(chosen):
             return "select", [i for i, on in enumerate(chosen) if on]
         if ans in ("a", "all") and items:
@@ -1022,6 +1058,17 @@ def add_account_to_file(path: Path, account: Account) -> None:
             break
     else:
         entries.append({"name": account.name, "dp_id": account.dp_id, "selected": True})
+    _write_accounts_json(path, data, entries)
+
+
+def delete_account_from_file(path: Path, account: Account) -> None:
+    """Remove a member's row from the JSON (re-reads first so hand edits are kept)."""
+    data, entries = _read_accounts_json(path)
+    for i, entry in enumerate(entries):
+        # the loaded account is the FIRST row with this DP ID (later duplicates are skipped)
+        if isinstance(entry, dict) and _normalize_dp(entry.get("dp_id")) == account.dp_id:
+            del entries[i]
+            break
     _write_accounts_json(path, data, entries)
 
 
@@ -1439,9 +1486,12 @@ class App:
                 f"then choose [+] Add New Member", "warn", indent=1)
             return
         ticked = sum(a.selected for a in self.accounts)
-        note = st(f" {SYM['sep']} {ticked} ticked", "muted") if ticked != len(self.accounts) else ""
+        note = f" {SYM['sep']} {ticked} ticked" if ticked != len(self.accounts) else ""
+        source = f" from {self.accounts_path.name}"
+        if 3 + len(str(len(self.accounts))) + len(" account(s) loaded") + len(source) + len(note) > ui_width():
+            source = ""  # narrow screen: keep it on one line
         print(f" {st(SYM['ok'], 'ok', 'bold')} {st(str(len(self.accounts)), 'white', 'bold')} "
-              f"account(s) loaded from {fname}{note}")
+              f"account(s) loaded{(' from ' + fname) if source else ''}{st(note, 'muted')}")
 
     def fetch_ipos(self) -> bool:
         while True:
@@ -1483,7 +1533,15 @@ class App:
         while True:
             items = [Choice(a.name, a.dp_id, ("muted",)) for a in self.accounts]
             action, result = select_many("Select DP IDs to check", items, done_title="Accounts",
-                                         preselected=chosen, add_label="Add New Member", cursor=cursor)
+                                         preselected=chosen, add_label="Add New Member",
+                                         allow_delete=True, cursor=cursor)
+            if action == "delete":
+                index, chosen = result
+                if self.delete_member(self.accounts[index]):
+                    del chosen[index]
+                cursor = min(index, len(self.accounts))  # next member (or the add row)
+                print()
+                continue
             if action == "add":
                 chosen = result  # keep ticks changed before pressing add
                 cursor = len(self.accounts)  # back on the add row if cancelled
@@ -1508,6 +1566,19 @@ class App:
         self.accounts.append(member)
         print(f" {st(SYM['ok'], 'ok', 'bold')} Added {st(member.name, 'white', 'bold')} "
               f"{st(member.dp_id, 'dim')} {st(SYM['gt'], 'muted')} saved to "
+              f"{st(self.accounts_path.name, 'accent')}")
+        return True
+
+    def delete_member(self, member: Account) -> bool:
+        """Remove a member from the JSON straight away; True on success."""
+        try:
+            delete_account_from_file(self.accounts_path, member)
+        except (OSError, SystemExit) as exc:
+            say(f"{SYM['warn']} Could not update {self.accounts_path.name}: {str(exc).strip()}", "err", indent=3)
+            return False
+        self.accounts.remove(member)
+        print(f" {st(SYM['ok'], 'ok', 'bold')} Deleted {st(member.name, 'white', 'bold')} "
+              f"{st(member.dp_id, 'dim')} {st(SYM['gt'], 'muted')} removed from "
               f"{st(self.accounts_path.name, 'accent')}")
         return True
 

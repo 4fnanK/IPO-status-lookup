@@ -1,3 +1,5 @@
+![IPO Status Lookup](IPO_Lookup.png)
+
 # IPO Status Lookup
 
 Interactive command-line tool that checks **IPO allotment status for many DP / Client IDs at once** on the
@@ -61,6 +63,7 @@ Use the arrow keys on Termux's extra-keys row, or number keys to tick / untick.
 | `Space` | Tick / untick |
 | `A` | Tick all / none |
 | `N` or **[+] Add New Member** | Add a member (DP ID, then name) |
+| `D` or `Delete` | Delete the highlighted member (press `Y` to confirm) |
 | `Enter` | Select / start check |
 | `Esc` | Back |
 | `Q` | Quit |
