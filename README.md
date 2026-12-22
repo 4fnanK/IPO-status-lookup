@@ -83,7 +83,6 @@ Add members from the app, or edit the file:
 - `selected` — ticked by default or not (updated automatically)
 - A missing file is created automatically.
 
-> `dp_ids.json` holds personal data — don't publish your filled-in copy.
 
 ## Options
 
