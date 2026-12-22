@@ -47,9 +47,7 @@ python IPO_status-lookup.py
 ```
 Use the arrow keys on Termux's extra-keys row, or number keys to tick / untick.
 
-> This repo is private: `git clone` asks for your GitHub username and a
-> [personal access token](https://github.com/settings/tokens) as the password
-> (or use `gh repo clone 4fnanK/IPO-status-lookup`, or download the ZIP).
+No git? Download the ZIP from GitHub (**Code → Download ZIP**), extract it and run the same `python` command inside the folder.
 
 ## Usage
 
